@@ -32,10 +32,16 @@ interface DayLaneProps {
   sunSecondary?: SunTimes | null
 }
 
+interface HoverLine {
+  text: string
+  /** Цветной квадратик перед строкой — только у тега */
+  color?: string
+}
+
 interface HoverInfo {
   leftPct: number
   title: string
-  meta: string[]
+  meta: HoverLine[]
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -121,17 +127,18 @@ export function DayLane({
           leftPct: geometry.left + geometry.width / 2,
           title: `${e.appName} — ${formatDuration(e.duration)}`,
           meta: [
-            `${formatTimeSec(e.tsStart)}–${formatTimeSec(e.tsEnd)}`,
-            ...(e.windowTitle ? [e.windowTitle] : []),
-            ...(e.url ? [e.url] : []),
+            { text: `${formatTimeSec(e.tsStart)}–${formatTimeSec(e.tsEnd)}` },
+            ...(e.windowTitle ? [{ text: e.windowTitle }] : []),
+            ...(e.url ? [{ text: e.url }] : []),
             ...(tag
               ? [
-                  `тег: ${
-                    tag === 'work' ? 'работа' : tag === 'neutral' ? 'нейтрально' : 'отвлечение'
-                  }`
+                  {
+                    text: tag === 'work' ? 'работа' : tag === 'neutral' ? 'нейтрально' : 'отвлечение',
+                    color: tagColor(tag)
+                  }
                 ]
               : []),
-            ...(category ? [`категория: ${category}`] : [])
+            ...(category ? [{ text: `категория: ${category}` }] : [])
           ]
         }
       }
@@ -152,7 +159,7 @@ export function DayLane({
         hoverInfo: {
           leftPct: geometry.left + geometry.width / 2,
           title: `Запланировано: ${event.title}`,
-          meta: [`${formatTimeSec(event.start)}–${formatTimeSec(event.end)}`]
+          meta: [{ text: `${formatTimeSec(event.start)}–${formatTimeSec(event.end)}` }]
         }
       }
     ]
@@ -171,9 +178,11 @@ export function DayLane({
           leftPct: geometry.left + geometry.width / 2,
           title: meetingName(m, planned, now),
           meta: [
-            `${formatTimeSec(m.tsStart)}–${m.tsEnd ? formatTimeSec(m.tsEnd) : 'сейчас'} · ${formatDuration(
-              Math.round((to - from) / 1000)
-            )}`
+            {
+              text: `${formatTimeSec(m.tsStart)}–${
+                m.tsEnd ? formatTimeSec(m.tsEnd) : 'сейчас'
+              } · ${formatDuration(Math.round((to - from) / 1000))}`
+            }
           ]
         }
       }
@@ -368,8 +377,18 @@ export function DayLane({
           >
             <div className="text-xs font-medium text-tt-text">{hover.title}</div>
             {hover.meta.map((line, idx) => (
-              <div key={idx} className="mt-0.5 truncate text-[11px] text-tt-muted" title={line}>
-                {line}
+              <div
+                key={idx}
+                className="mt-0.5 flex items-center gap-1.5 text-[11px] text-tt-muted"
+                title={line.text}
+              >
+                {line.color && (
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-sm"
+                    style={{ backgroundColor: line.color }}
+                  />
+                )}
+                <span className="truncate">{line.text}</span>
               </div>
             ))}
           </div>
@@ -441,35 +460,6 @@ export function DayLane({
             />
           </div>
         )}
-      </div>
-
-      {/* Легенда */}
-      <div className="mt-2 flex flex-wrap items-center gap-4 text-[10px] text-tt-muted">
-        {(
-          [
-            ['работа', METRIC.work],
-            ['нейтрально', METRIC.neutral],
-            ['отвлечение', METRIC.distracting],
-            ['созвоны', METRIC.meeting],
-          ] as const
-        ).map(([label, color]) => (
-          <span key={label} className="flex items-center gap-1">
-            <span className="h-2 w-2 rounded-sm" style={{ backgroundColor: color }} /> {label}
-          </span>
-        ))}
-        <span className="flex items-center gap-1">
-          <span
-            className="h-2 w-2 rounded-sm"
-            style={{ border: `1px solid ${METRIC.meeting}`, backgroundColor: `${METRIC.meeting}22` }}
-          />{' '}
-          план из календаря
-        </span>
-        <span className="flex items-center gap-1">
-          <Sun size={10} /> рассвет
-        </span>
-        <span className="flex items-center gap-1">
-          <Moon size={10} /> закат
-        </span>
       </div>
     </div>
   )
