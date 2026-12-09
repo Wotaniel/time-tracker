@@ -28,6 +28,7 @@ export interface RawEventRow {
   task_key: string | null
   is_afk: number
   is_private: number
+  source: string | null
 }
 
 export interface RawMeetingRow {
@@ -95,7 +96,8 @@ export function rowToEvent(row: RawEventRow): ActivityEvent {
     categoryId: row.category_id,
     taskKey: row.task_key ?? null,
     isAfk: row.is_afk === 1,
-    isPrivate: row.is_private === 1
+    isPrivate: row.is_private === 1,
+    source: row.source === 'openchamber' ? 'openchamber' : 'window'
   }
 }
 

@@ -47,6 +47,21 @@ export class MeetingRepository {
     this.db.prepare('UPDATE meetings SET ts_end = ? WHERE id = ?').run(tsEnd, id)
   }
 
+  /**
+   * Закрывает созвоны, оставшиеся открытыми после падения или мгновенного выхода:
+   * в базе остаётся `ts_end IS NULL`, а лента считает такую запись идущей прямо
+   * сейчас и тянет её до текущей секунды.
+   *
+   * Концом пишем время начала: настоящего конца никто не видел, а «сейчас» через
+   * день после запуска — это звонок на сутки.
+   */
+  closeStaleMeetings(): number {
+    const result = this.db
+      .prepare('UPDATE meetings SET ts_end = ts_start WHERE ts_end IS NULL')
+      .run()
+    return result.changes
+  }
+
   /** Созвоны, пересекающиеся с диапазоном дат (для недельной сводки) */
   getMeetingsByRange(fromDate: string, toDate: string): Meeting[] {
     const { start } = localDayBounds(fromDate)

@@ -5,6 +5,7 @@ import { TrackingEngine } from './tracking-engine'
 import { AFKDetector } from './afk-detector'
 import { TrackingHealth } from './tracking-health'
 import { registerIpcHandlers } from './ipc-handlers'
+import { getCalendarDay } from './calendar'
 import { formatLocalDate } from './database'
 import { installGlobalErrorHandlers, log } from './safe-log'
 import { IPC_CHANNELS } from '../shared/types'
@@ -245,7 +246,6 @@ app.whenReady().then(() => {
 
   // Initialize tracking engine
   tracker = new TrackingEngine(db)
-
   // ─── Tracking health ───────────────────────────────────────
   // On macOS, active-win uses Accessibility API. Without permission, every poll()
   // spawns a native binary that triggers the system dialog — so we request it ONCE
@@ -297,6 +297,19 @@ app.whenReady().then(() => {
 
   createTray()
   createWindow()
+
+  // Активность OpenChamber по истории сообщений: лента окон её не видит,
+  // когда работают с телефона. Догоняем последние две недели с задержкой,
+  // чтобы не задерживать показ окна.
+  setTimeout(() => tracker?.startOpenChamber(), 3_000)
+
+  // Calendar.app перебирает историю календарей 20–90 секунд. Греем кэш заранее,
+  // иначе первый взгляд на ленту застаёт пустой план и пустой ответ
+  if (db.getSetting('calendarEnabled') === 'true') {
+    setTimeout(() => {
+      void getCalendarDay(formatLocalDate(new Date())).catch(() => undefined)
+    }, 5_000)
+  }
 
   // Refresh tray menu every 30s (duration grows even without activity change)
   trayRefreshTimer = setInterval(() => updateTrayMenu(), 30_000)

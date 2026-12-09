@@ -15,7 +15,14 @@ export interface ActivityEvent {
   taskKey?: string | null // Jira-ключ задачи, извлечённый из title/url (e.g. "ADG-12144")
   isAfk: boolean
   isPrivate: boolean
+  /**
+   * Откуда событие: окно на экране (`window`) или история сообщений
+   * OpenChamber (`openchamber`, пересобирается заново).
+   */
+  source?: EventSource
 }
+
+export type EventSource = 'window' | 'openchamber'
 
 export interface CurrentActivity {
   appName: string
@@ -257,7 +264,7 @@ export interface TimeTrackerApi {
     /** Запланированные встречи; available=false — нет доступа к календарю */
     getDay: (date: string) => Promise<{
       available: boolean
-      reason?: 'permission' | 'timeout' | 'error'
+      reason?: 'permission' | 'timeout' | 'error' | 'disabled'
       events: PlannedEvent[]
     }>
   }

@@ -5,6 +5,9 @@ import type { CurrentActivity } from '../shared/types'
 import { log } from './safe-log'
 import { detectMeeting, detectMeetingAmong, type DetectedMeeting } from './meeting-detect'
 import { getActiveWindow, getOpenWindows, type WindowInfo } from './active-window'
+import { OpenChamberSource } from './openchamber-activity'
+import { syncOpenChamber as syncOpenChamberActivity } from './openchamber-sync'
+import { subtractIntervals } from '../shared/intervals'
 
 /** Имена процесса трекера в dev-режиме — active-win может отдать 'Electron' */
 const SELF_APP_NAMES = new Set(['Electron'])
@@ -99,6 +102,21 @@ export class TrackingEngine extends EventEmitter {
   /** Как часто смотрим список открытых окон */
   private readonly MEETING_SCAN_MS = 5_000
 
+  // ─── OpenChamber ─────────────────────────────────────────
+  // Второй источник времени: история сообщений OpenChamber. Окно на Mac
+  // не меняется, когда работают с телефона или сессия крутится в фоне.
+  private openChamber: OpenChamberSource | null = null
+  private openChamberTimer: NodeJS.Timeout | null = null
+  /** Как часто пересобираем сегодняшнюю активность OpenChamber */
+  private readonly OPENCHAMBER_SYNC_MS = 10_000
+  /**
+   * Промежутки, на которые пользователь ставил паузу. История OpenChamber
+   * пересобирается из сообщений за весь день, поэтому паузу надо вычесть
+   * явно — иначе после «продолжить» она вернётся в день.
+   */
+  private pausedRanges: { start: number; end: number }[] = []
+  private pausedAt: number | null = null
+
   constructor(db: DatabaseManager) {
     super()
     this.db = db
@@ -129,6 +147,21 @@ export class TrackingEngine extends EventEmitter {
     if (this.intervalId) return
     this.loadExcludedApps()
 
+    // Созвоны прошлой сессии, оставшиеся открытыми после падения или мгновенного
+    // выхода, закрываем до первого показа окна: лента считает такую запись идущей
+    // сейчас и тянет её до текущей секунды.
+    try {
+      const staleMeetings = this.db.closeStaleMeetings()
+      if (staleMeetings > 0) {
+        log.info(`[TrackingEngine] Закрыто ${staleMeetings} незавершённых созвон(ов)`)
+      }
+    } catch (err) {
+      log.error('[TrackingEngine] Stale meeting recovery failed:', err)
+    }
+    this.meetingActive = false
+    this.meetingId = null
+    this.meetingLastSeen = 0
+
     // Check Accessibility permission BEFORE starting poll loop.
     // Without this, every activeWin() call (1/sec) spawns a native binary
     // that triggers the macOS Accessibility permission dialog — spamming the user.
@@ -158,9 +191,12 @@ export class TrackingEngine extends EventEmitter {
       clearInterval(this.intervalId)
       this.intervalId = null
     }
+    this.stopOpenChamber()
     if (this.meetingActive) {
       this.meetingActive = false
-      this.closeMeetingInterval(Date.now())
+      // Конец — последнее наблюдение, а не момент выхода: если окно встречи
+      // закрыли раньше, длительность не должна добирать до выхода из приложения
+      this.closeMeetingInterval(this.meetingLastSeen || Date.now())
     }
     this.closeCurrentEvent()
     log.info('[TrackingEngine] Stopped')
@@ -168,10 +204,19 @@ export class TrackingEngine extends EventEmitter {
 
   pause(): void {
     this.isPaused = true
+    this.pausedAt = Date.now()
     try {
       this.closeCurrentEvent()
     } catch (err) {
       log.error('[TrackingEngine] closeCurrentEvent failed during pause:', err)
+    }
+    // Пауза — это «не писать ничего», и созвон тоже: пока опрос стоит,
+    // applyMeeting не вызывается, и открытая запись висела бы до возобновления
+    if (this.meetingActive) {
+      this.meetingActive = false
+      this.meetingSource = null
+      this.closeMeetingInterval(this.pausedAt)
+      log.info('[TrackingEngine] Meeting closed on pause')
     }
     this.emitActivityChanged()
     log.info('[TrackingEngine] Paused')
@@ -179,8 +224,61 @@ export class TrackingEngine extends EventEmitter {
 
   resume(): void {
     this.isPaused = false
+    if (this.pausedAt !== null) {
+      this.pausedRanges.push({ start: this.pausedAt, end: Date.now() })
+      this.pausedAt = null
+    }
     this.emitActivityChanged()
     log.info('[TrackingEngine] Resumed')
+  }
+
+  // ─── OpenChamber ─────────────────────────────────────────────
+  // Окно на Mac не меняется, когда работают с телефона или сессия крутится
+  // в фоне, поэтому одной ленты окон мало. История сообщений OpenChamber даёт
+  // время работы, которое иначе пропадает из дня. Отрезки пересобираются
+  // из истории заново, так что запускать можно в любой момент.
+
+  /** Запустить учёт OpenChamber: разовый догон за `catchUpDays` и опрос раз в 10 с */
+  startOpenChamber(catchUpDays = 14): void {
+    if (this.openChamberTimer) return
+    this.openChamber = new OpenChamberSource()
+    this.syncOpenChamber(catchUpDays, true)
+    this.openChamberTimer = setInterval(() => this.syncOpenChamber(1), this.OPENCHAMBER_SYNC_MS)
+  }
+
+  stopOpenChamber(): void {
+    if (this.openChamberTimer) {
+      clearInterval(this.openChamberTimer)
+      this.openChamberTimer = null
+    }
+    this.openChamber?.close()
+    this.openChamber = null
+  }
+
+  /**
+   * Пересобрать активность OpenChamber за `days` дней.
+   * Пауза трекера — это «не писать ничего», поэтому при паузе пропускаем.
+   */
+  private syncOpenChamber(days: number, report = false): void {
+    if (!this.openChamber || this.isPaused) return
+
+    try {
+      // Паузы старше двух дней уже не пересобираются — незачем копить
+      const now = Date.now()
+      this.pausedRanges = this.pausedRanges.filter((range) => range.end > now - 2 * 86_400_000)
+
+      const result = syncOpenChamberActivity(this.db, this.openChamber, {
+        days,
+        exclude: this.pausedRanges
+      })
+      if (report && result.inserted > 0) {
+        log.info(
+          `[TrackingEngine] OpenChamber: ${result.inserted} отрезков за ${days} дн. восстановлено`
+        )
+      }
+    } catch (err) {
+      log.error('[TrackingEngine] OpenChamber sync failed:', err)
+    }
   }
 
   /** Reload excluded apps from settings (called when user updates list) */
@@ -222,28 +320,41 @@ export class TrackingEngine extends EventEmitter {
     if (!this.isAfk) return
     this.isAfk = false
 
+    const endMs = Date.now()
+    const startMs = endMs - afkDuration * 1000
+
+    // Пока Mac стоял без дела или спал, работа могла идти с телефона.
+    // Сначала дописываем отрезки OpenChamber, чтобы AFK не накрыл их собой.
+    this.syncOpenChamber(2)
+
     try {
       // Находим categoryId для AFK (категория создаётся миграцией 003)
       const afkCategory = this.db.getCategoryByName('AFK')
       const afkCategoryId = afkCategory?.id ?? null
 
-      // Записываем AFK событие
-      const now = new Date()
-      const tsEnd = now.toISOString()
-      const tsStart = new Date(now.getTime() - afkDuration * 1000).toISOString()
+      // AFK пишем только в те промежутки, которые не заняты работой:
+      // отрезок OpenChamber посреди отлучки — это уже не «отошёл»
+      const busy = this.db.getBusyIntervals(
+        new Date(startMs).toISOString(),
+        new Date(endMs).toISOString()
+      )
+      for (const gap of subtractIntervals([{ start: startMs, end: endMs }], busy)) {
+        const seconds = Math.round((gap.end - gap.start) / 1000)
+        if (seconds < 1) continue
 
-      this.db.insertEvent({
-        tsStart,
-        tsEnd,
-        duration: afkDuration,
-        appName: 'AFK',
-        appBundleId: undefined,
-        windowTitle: 'Away from keyboard',
-        url: null,
-        categoryId: afkCategoryId,
-        isAfk: true,
-        isPrivate: false
-      })
+        this.db.insertEvent({
+          tsStart: new Date(gap.start).toISOString(),
+          tsEnd: new Date(gap.end).toISOString(),
+          duration: seconds,
+          appName: 'AFK',
+          appBundleId: undefined,
+          windowTitle: 'Away from keyboard',
+          url: null,
+          categoryId: afkCategoryId,
+          isAfk: true,
+          isPrivate: false
+        })
+      }
     } catch (err) {
       log.error('[TrackingEngine] Failed to record AFK event:', err)
     }
@@ -319,7 +430,10 @@ export class TrackingEngine extends EventEmitter {
       return
     }
 
-    this.flushMeeting(now)
+    // Созвона не видно, но допуск ещё не истёк: интервал оставляем открытым,
+    // чтобы короткий уход окна не разрезал звонок, и при этом ts_end не двигаем.
+    // Раньше здесь стоял flushMeeting(now), и лента всё время допуска (20 минут
+    // для Meet, 45 секунд для остальных) показывала закончившийся созвон идущим.
   }
 
   /** Раз в 5 секунд смотрим все открытые окна: созвон в фоне тоже надо видеть */

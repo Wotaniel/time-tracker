@@ -89,7 +89,8 @@ export function registerIpcHandlers(
     // По умолчанию выключено: AppleScript к Calendar может идти минутами,
     // а приложение не должно из-за этого плодить процессы
     if (db.getSetting('calendarEnabled') !== 'true') {
-      return { available: false, reason: 'error' as const, events: [] }
+      // Отдельная причина, чтобы окно не держало старый план после выключения
+      return { available: false, reason: 'disabled' as const, events: [] }
     }
     return getCalendarDay(date)
   })
