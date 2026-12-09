@@ -8,7 +8,7 @@ import type { SunTimes } from '../../../shared/sun'
 import type { City } from '../../../shared/cities'
 
 /**
- * Лента дня: три дорожки, масштаб и подробности.
+ * Лента дня: активность, созвоны с планом из календаря, AFK, масштаб и подробности.
  *
  * 24 часа на всю ширину — это треть экрана на рабочий отрезок и штрихи по 1–2 px.
  * Поэтому окно можно сузить до 12/6/3/1 часа и подвинуть: тогда видно отдельные
@@ -46,18 +46,24 @@ const MAX_VIEW_MS = DAY_MS
 /** Шаг колеса: 20% за щелчок */
 const ZOOM_STEP = 1.2
 
-/** Заголовок созвона: имя встречи, для хаддла — с кем */
-function meetingLabel(meeting: Meeting): string {
-  if (meeting.source === 'Slack huddle' && meeting.title) return `Созвон в Slack: ${meeting.title}`
-  if (meeting.title) return meeting.title
-  return meeting.source ?? 'Созвон'
-}
-
-/** Короткая подпись встречи: meet.google.com/meet/abc-defg-hij → abc-defg-hij */
-function meetingCode(url: string | null): string | null {
-  if (!url) return null
-  const match = url.match(/meet\.google\.com\/(?:meet\/)?([a-z-]+)/i)
-  return match ? match[1] : null
+/**
+ * Название созвона: сначала календарь — там человеческое имя встречи,
+ * потом заголовок окна (у Meet это тема вкладки), и только если нет ничего —
+ * нейтральное «Созвон». Источник и код встречи не показываем.
+ */
+function meetingName(meeting: Meeting, planned: PlannedEvent[], now: number): string {
+  const from = new Date(meeting.tsStart).getTime()
+  const to = meeting.tsEnd ? new Date(meeting.tsEnd).getTime() : now
+  const fromCalendar = planned.find((event) => {
+    const plannedFrom = new Date(event.start).getTime()
+    const plannedTo = new Date(event.end).getTime()
+    return plannedFrom < to && plannedTo > from
+  })
+  if (fromCalendar?.title) return fromCalendar.title
+  if (meeting.title) {
+    return meeting.source === 'Slack huddle' ? `Созвон в Slack: ${meeting.title}` : meeting.title
+  }
+  return 'Созвон'
 }
 
 export function DayLane({
@@ -100,7 +106,6 @@ export function DayLane({
   }
 
   const active = events.filter((e) => !e.isAfk)
-  const afk = events.filter((e) => e.isAfk)
 
   const activityBars = active.flatMap((e) => {
     const geometry = place(new Date(e.tsStart).getTime(), new Date(e.tsEnd).getTime())
@@ -133,7 +138,8 @@ export function DayLane({
     ]
   })
 
-  // План из календаря: отдельная дорожка, чтобы не путать с фактическими созвонами
+  // План из календаря: рисуем на дорожке созвонов полой полосой, чтобы
+  // заранее было видно, что впереди, но не путать с уже состоявшимся звонком
   const plannedBars = planned.flatMap((event, index) => {
     const from = new Date(event.start).getTime()
     const to = new Date(event.end).getTime()
@@ -146,10 +152,7 @@ export function DayLane({
         hoverInfo: {
           leftPct: geometry.left + geometry.width / 2,
           title: `Запланировано: ${event.title}`,
-          meta: [
-            `${formatTimeSec(event.start)}–${formatTimeSec(event.end)}`,
-            'из календаря, не фактическая активность'
-          ]
+          meta: [`${formatTimeSec(event.start)}–${formatTimeSec(event.end)}`]
         }
       }
     ]
@@ -160,69 +163,22 @@ export function DayLane({
     const to = m.tsEnd ? new Date(m.tsEnd).getTime() : now
     const geometry = place(from, to)
     if (!geometry) return []
-    const code = meetingCode(m.url)
     return [
       {
         key: `meeting-${m.id}`,
         ...geometry,
         hoverInfo: {
           leftPct: geometry.left + geometry.width / 2,
-          title: meetingLabel(m),
+          title: meetingName(m, planned, now),
           meta: [
             `${formatTimeSec(m.tsStart)}–${m.tsEnd ? formatTimeSec(m.tsEnd) : 'сейчас'} · ${formatDuration(
               Math.round((to - from) / 1000)
-            )}`,
-            ...(m.title ? [m.title] : []),
-            ...(m.source ? [`источник: ${m.source}`] : []),
-            ...(code ? [`код встречи: ${code}`] : []),
-            'не входит в активность, наложен сверху'
+            )}`
           ]
         }
       }
     ]
   })
-
-  const afkBars = afk.flatMap((e) => {
-    const from = new Date(e.tsStart).getTime()
-    const to = new Date(e.tsEnd).getTime()
-    const geometry = place(from, to)
-    if (!geometry) return []
-    return [
-      {
-        key: `afk-${e.tsStart}`,
-        ...geometry,
-        hoverInfo: {
-          leftPct: geometry.left + geometry.width / 2,
-          title: `Бездействие — ${formatDuration(e.duration)}`,
-          meta: [`${formatTimeSec(e.tsStart)}–${formatTimeSec(e.tsEnd)}`, 'не было ввода']
-        }
-      }
-    ]
-  })
-
-  // Промежутки, где приложение вообще не работало
-  const gaps: { key: string; left: number; width: number; hoverInfo: HoverInfo }[] = []
-  const ordered = [...events].sort((a, b) => a.tsStart.localeCompare(b.tsStart))
-  for (let i = 1; i < ordered.length; i++) {
-    const prevEnd = new Date(ordered[i - 1].tsEnd).getTime()
-    const nextStart = new Date(ordered[i].tsStart).getTime()
-    const gapSec = Math.round((nextStart - prevEnd) / 1000)
-    if (gapSec < 60) continue
-    const geometry = place(prevEnd, nextStart)
-    if (!geometry) continue
-    gaps.push({
-      key: `gap-${i}`,
-      ...geometry,
-      hoverInfo: {
-        leftPct: geometry.left + geometry.width / 2,
-        title: `Нет событий — ${formatDuration(gapSec)}`,
-        meta: [
-          `${formatTimeSec(ordered[i - 1].tsEnd)}–${formatTimeSec(ordered[i].tsStart)}`,
-          'приложение было закрыто, на паузе или не отвечало'
-        ]
-      }
-    })
-  }
 
   // Часы второго пояса, поставленные на нашу шкалу: сдвиг между поясами
   const systemOffsetMinutes = -new Date().getTimezoneOffset()
@@ -244,10 +200,6 @@ export function DayLane({
     const at = dayStart + h * HOUR_MS
     return at >= start - HOUR_MS / 2 && at <= end + HOUR_MS / 2 && h % hourStep === 0
   })
-
-  const pan = (direction: -1 | 1): void => {
-    setWindowStart(clampStart(start + direction * (viewMs / 2), viewMs))
-  }
 
   /**
    * Колесо над лентой: вверх — крупнее, вниз — мельче, точка под курсором
@@ -320,53 +272,6 @@ export function DayLane({
 
   return (
     <div className="select-none">
-      {/* Масштаб — колесом; кнопками только панорама */}
-      <div className="mb-2 flex items-center justify-between text-[11px] text-tt-muted">
-        <span>
-          масштаб <span className="text-tt-text">{(viewMs / HOUR_MS).toFixed(0)}ч</span>
-          <span className="ml-2 opacity-70">колесо — приблизить, shift+колесо или › ‹ — сдвинуть</span>
-        </span>
-        <div className="flex items-center gap-1">
-          <button
-            onClick={() => pan(-1)}
-            disabled={viewMs >= DAY_MS || start <= dayStart}
-            className="no-drag rounded px-1.5 py-0.5 hover:text-tt-text disabled:opacity-30"
-            title="Раньше"
-          >
-            ‹
-          </button>
-          <button
-            onClick={() => {
-              setViewMs(DAY_MS)
-              setWindowStart(dayStart)
-            }}
-            disabled={viewMs >= DAY_MS}
-            className="no-drag rounded px-1.5 py-0.5 hover:text-tt-text disabled:opacity-30"
-            title="Показать весь день"
-          >
-            весь день
-          </button>
-          <button
-            onClick={() => {
-              setViewMs(3 * HOUR_MS)
-              setWindowStart(clampStart(centerOnNow(3 * HOUR_MS), 3 * HOUR_MS))
-            }}
-            className="no-drag rounded px-1.5 py-0.5 hover:text-tt-text"
-            title="Около текущего времени"
-          >
-            сейчас
-          </button>
-          <button
-            onClick={() => pan(1)}
-            disabled={viewMs >= DAY_MS || start >= dayStart + DAY_MS - viewMs}
-            className="no-drag rounded px-1.5 py-0.5 hover:text-tt-text disabled:opacity-30"
-            title="Позже"
-          >
-            ›
-          </button>
-        </div>
-      </div>
-
       <div className="relative" ref={laneRef}>
         {/* Верхняя шкала — второй часовой пояс и его солнце */}
         {secondaryCity && (
@@ -421,26 +326,22 @@ export function DayLane({
           ))}
         </div>
 
-        {/* План из календаря */}
-        {plannedBars.length > 0 && (
-          <div className="relative mt-1 h-2 w-full overflow-hidden rounded-sm bg-tt-bg">
-            {plannedBars.map((bar) => (
-              <div
-                key={bar.key}
-                className="absolute inset-y-0 cursor-help rounded-sm border border-tt-border"
-                style={{
-                  left: `${bar.left}%`,
-                  width: `${bar.width}%`,
-                  backgroundColor: '#414868'
-                }}
-                {...hoverProps(bar.hoverInfo)}
-              />
-            ))}
-          </div>
-        )}
-
-        {/* Созвоны */}
+        {/* Созвоны: сначала план из календаря — полой полосой, потом факт */}
         <div className="relative mt-1 h-2 w-full overflow-hidden rounded-sm bg-tt-bg">
+          {plannedBars.map((bar) => (
+            <div
+              key={bar.key}
+              className="absolute inset-y-0 cursor-help rounded-sm"
+              style={{
+                left: `${bar.left}%`,
+                width: `${bar.width}%`,
+                backgroundColor: `${METRIC.meeting}22`,
+                border: `1px solid ${METRIC.meeting}`,
+                boxSizing: 'border-box'
+              }}
+              {...hoverProps(bar.hoverInfo)}
+            />
+          ))}
           {meetingBars.map((bar) => (
             <div
               key={bar.key}
@@ -449,34 +350,6 @@ export function DayLane({
                 left: `${bar.left}%`,
                 width: `${bar.width}%`,
                 backgroundColor: METRIC.meeting
-              }}
-              {...hoverProps(bar.hoverInfo)}
-            />
-          ))}
-        </div>
-
-        {/* Бездействие и простои */}
-        <div className="relative mt-1 h-2 w-full overflow-hidden rounded-sm bg-tt-bg">
-          {gaps.map((gap) => (
-            <div
-              key={gap.key}
-              className="absolute inset-y-0 cursor-help opacity-40"
-              style={{
-                left: `${gap.left}%`,
-                width: `${gap.width}%`,
-                backgroundColor: METRIC.uncovered
-              }}
-              {...hoverProps(gap.hoverInfo)}
-            />
-          ))}
-          {afkBars.map((bar) => (
-            <div
-              key={bar.key}
-              className="absolute inset-y-0 cursor-help opacity-40"
-              style={{
-                left: `${bar.left}%`,
-                width: `${bar.width}%`,
-                backgroundColor: METRIC.afk
               }}
               {...hoverProps(bar.hoverInfo)}
             />
@@ -542,6 +415,14 @@ export function DayLane({
           })}
         </div>
 
+        {/* Название основного города — под его шкалой, как у второго сверху.
+            Раньше подписи не было вовсе: Москва внизу оставалась безымянной. */}
+        {primaryCity && (
+          <div className="mt-0.5 text-right text-[9px] uppercase tracking-wide text-tt-muted opacity-80">
+            {primaryCity.name}
+          </div>
+        )}
+
         {/* Метка «сейчас» поверх дорожек и шкалы */}
         {isToday && now >= start && now <= end && (
           <div
@@ -570,15 +451,19 @@ export function DayLane({
             ['нейтрально', METRIC.neutral],
             ['отвлечение', METRIC.distracting],
             ['созвоны', METRIC.meeting],
-            ['AFK', METRIC.afk],
-            ['не записано', METRIC.uncovered],
-            ['план', '#414868']
           ] as const
         ).map(([label, color]) => (
           <span key={label} className="flex items-center gap-1">
             <span className="h-2 w-2 rounded-sm" style={{ backgroundColor: color }} /> {label}
           </span>
         ))}
+        <span className="flex items-center gap-1">
+          <span
+            className="h-2 w-2 rounded-sm"
+            style={{ border: `1px solid ${METRIC.meeting}`, backgroundColor: `${METRIC.meeting}22` }}
+          />{' '}
+          план из календаря
+        </span>
         <span className="flex items-center gap-1">
           <Sun size={10} /> рассвет
         </span>

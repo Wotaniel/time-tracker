@@ -19,7 +19,7 @@ import type {
 import { formatDuration, formatLocalDate, formatShort } from '../lib/format'
 import { TAG_CONFIG } from '../lib/tags'
 import { METRIC } from '../lib/colors'
-import { reachedTier, WEEKLY_GOAL_HOURS } from '../../../shared/goal'
+import { reachedTier, weeklyGoalTiers, WEEKLY_GOAL_HOURS } from '../../../shared/goal'
 import { mergeMeetings, meetingSeconds } from '../../../shared/meetings'
 
 /**
@@ -219,7 +219,7 @@ export default function WeekView(): JSX.Element {
         </button>
       </div>
 
-      {/* Четыре KPI с дельтой */}
+      {/* KPI с дельтой к прошлой неделе */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <KpiCard
           label="Активность"
@@ -258,42 +258,74 @@ export default function WeekView(): JSX.Element {
         </p>
       )}
 
-      {weekGoal > 0 && (
-        <section className="rounded-lg border border-tt-border bg-tt-surface p-5">
-          <div className="mb-1 flex items-baseline justify-between text-xs">
-            <span className="text-tt-muted">
-              Цель недели <span className="text-tt-text">{formatDuration(weekGoal)}</span> — сделано{' '}
-              <span style={{ color: METRIC.work }}>{formatDuration(weekWork)}</span>
-              {(() => {
-                const tier = reachedTier(weekWork, weekGoal)
-                if (!tier) return null
-                const color =
-                  tier.tier === 'gold' ? '#e0af68' : tier.tier === 'silver' ? '#c0caf5' : '#cd7f32'
-                return (
-                  <span className="ml-2" style={{ color }}>
-                    {tier.label}
+      {weekGoal > 0 &&
+        (() => {
+          // Три уровня как у дня: ок → круто → перебор, от низшего к высшему
+          const tiers = weeklyGoalTiers(weekGoal).slice().reverse()
+          const reached = reachedTier(weekWork, weekGoal)
+          const next = tiers.find((t) => weekWork < t.seconds)
+          const top = tiers[tiers.length - 1].seconds
+          const tierColor =
+            reached?.tier === 'over'
+              ? '#e0af68'
+              : reached?.tier === 'cool'
+                ? METRIC.neutral
+                : METRIC.work
+
+          return (
+            <section className="rounded-lg border border-tt-border bg-tt-surface p-5">
+              <div className="mb-1 flex items-baseline justify-between text-xs">
+                <span className="text-tt-muted">
+                  Неделя <span className="text-tt-text">{formatDuration(weekGoal)}</span> — сделано{' '}
+                  <span style={{ color: METRIC.work }}>{formatDuration(weekWork)}</span>
+                  {' · '}
+                  {reached ? (
+                    <span style={{ color: tierColor }}>{reached.label}</span>
+                  ) : next ? (
+                    <span>
+                      до «{next.label}» {formatDuration(next.seconds - weekWork)}
+                    </span>
+                  ) : null}
+                </span>
+                {goalSeconds > 0 && (
+                  <span className="text-tt-muted">
+                    серия <span className="text-tt-text">{streak}</span>{' '}
+                    {streak === 1 ? 'день' : streak >= 2 && streak <= 4 ? 'дня' : 'дней'} подряд
                   </span>
-                )
-              })()}
-            </span>
-            {goalSeconds > 0 && (
-              <span className="text-tt-muted">
-                серия <span className="text-tt-text">{streak}</span>{' '}
-                {streak === 1 ? 'день' : streak >= 2 && streak <= 4 ? 'дня' : 'дней'} подряд
-              </span>
-            )}
-          </div>
-          <div className="h-1.5 w-full overflow-hidden rounded bg-tt-bg">
-            <div
-              className="h-full rounded"
-              style={{
-                width: `${Math.min((weekWork / weekGoal) * 100, 100)}%`,
-                backgroundColor: METRIC.work
-              }}
-            />
-          </div>
-        </section>
-      )}
+                )}
+              </div>
+
+              {/* Полоса с отметками уровней — те же три ступени, что на дне */}
+              <div className="relative h-1.5 w-full overflow-hidden rounded bg-tt-bg">
+                <div
+                  className="h-full rounded"
+                  style={{
+                    width: `${Math.min((weekWork / top) * 100, 100)}%`,
+                    backgroundColor: tierColor
+                  }}
+                />
+                {tiers.slice(0, -1).map((tier) => (
+                  <span
+                    key={tier.tier}
+                    className="absolute top-0 h-full w-px"
+                    style={{
+                      left: `${(tier.seconds / top) * 100}%`,
+                      backgroundColor: 'rgba(192, 202, 245, 0.55)'
+                    }}
+                    title={`${tier.label} — ${formatDuration(tier.seconds)}`}
+                  />
+                ))}
+              </div>
+              <div className="mt-1 flex justify-between text-[10px] text-tt-muted">
+                {tiers.map((tier) => (
+                  <span key={tier.tier}>
+                    {tier.label} {Math.round(tier.seconds / 3600)}ч
+                  </span>
+                ))}
+              </div>
+            </section>
+          )
+        })()}
 
       {/* Распределение по дням */}
       <section className="rounded-lg border border-tt-border bg-tt-surface p-5">

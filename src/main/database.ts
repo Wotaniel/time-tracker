@@ -119,11 +119,18 @@ export class DatabaseManager {
   getDayCoverage(date: string): DayCoverage { return this.events.getDayCoverage(date) }
   getUntagged(date: string): UntaggedEntry[] { return this.stats.getUntagged(date) }
   updateEventProgress(id: number, tsEnd: string, duration: number): void { this.events.updateEventProgress(id, tsEnd, duration) }
+  getBusyIntervals(fromIso: string, toIso: string, options?: { includeSynthetic?: boolean }) { return this.events.getBusyIntervals(fromIso, toIso, options) }
+  replaceOpenChamberEvents(fromIso: string, toIso: string, events: Omit<ActivityEvent, 'id'>[]) {
+    return this.events.replaceOpenChamberEvents(fromIso, toIso, events, (appName, windowTitle, appBundleId, url) =>
+      this.categories.categorizeEvent(appName, windowTitle, appBundleId, url)
+    )
+  }
 
   // MeetingRepository
   startMeeting(tsStart: string, url: string | null, source: string | null, title: string | null): number { return this.meetings.startMeeting(tsStart, url, source, title) }
   extendMeeting(id: number, tsEnd: string): void { this.meetings.extendMeeting(id, tsEnd) }
   closeMeeting(id: number, tsEnd: string): void { this.meetings.closeMeeting(id, tsEnd) }
+  closeStaleMeetings(): number { return this.meetings.closeStaleMeetings() }
   getMeetingsByDay(date: string): Meeting[] { return this.meetings.getMeetingsByDay(date) }
   getMeetingsByRange(fromDate: string, toDate: string): Meeting[] { return this.meetings.getMeetingsByRange(fromDate, toDate) }
 

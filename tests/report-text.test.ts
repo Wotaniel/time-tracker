@@ -80,7 +80,7 @@ describe('buildPeriodReport', () => {
       ]
     })
     expect(text).toContain('Цель недели 40ч')
-    expect(text).toContain('уровень: серебро')
+    expect(text).toContain('уровень: круто')
     expect(text).toContain('серия 2 дня')
     expect(text).toMatch(/\(\d+%\)/)
   })

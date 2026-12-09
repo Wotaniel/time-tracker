@@ -18,6 +18,10 @@ import {
   type RawSummaryRow,
   type RawDetailedRow
 } from './helpers'
+import { mergeIntervals, subtractIntervals, type Interval } from '../../shared/intervals'
+
+/** Щель короче минуты между окнами — переключение, а не свободное время */
+const BUSY_GAP_MS = 60_000
 
 export class EventRepository {
   constructor(private db: Database.Database) {}
@@ -41,8 +45,8 @@ export class EventRepository {
     const taskKey = event.taskKey ?? extractTaskKey(event.windowTitle) ?? extractTaskKey(event.url ?? '')
 
     const stmt = this.db.prepare(`
-      INSERT INTO events (ts_start, ts_end, duration, app_name, app_bundle, window_title, url, category_id, task_key, is_afk, is_private)
-      VALUES (@tsStart, @tsEnd, @duration, @appName, @appBundleId, @windowTitle, @url, @categoryId, @taskKey, @isAfk, @isPrivate)
+      INSERT INTO events (ts_start, ts_end, duration, app_name, app_bundle, window_title, url, category_id, task_key, is_afk, is_private, source)
+      VALUES (@tsStart, @tsEnd, @duration, @appName, @appBundleId, @windowTitle, @url, @categoryId, @taskKey, @isAfk, @isPrivate, @source)
     `)
     const result = stmt.run({
       tsStart: event.tsStart,
@@ -55,7 +59,8 @@ export class EventRepository {
       categoryId: categoryId ?? null,
       taskKey: taskKey ?? null,
       isAfk: event.isAfk ? 1 : 0,
-      isPrivate: event.isPrivate ? 1 : 0
+      isPrivate: event.isPrivate ? 1 : 0,
+      source: event.source ?? 'window'
     })
     return Number(result.lastInsertRowid)
   }
@@ -303,5 +308,123 @@ export class EventRepository {
       `)
       .get({ dayStart: start, dayEnd: end }) as { totalAfk: number }
     return Math.round(row.totalAfk ?? 0)
+  }
+
+  /**
+   * Интервалы, уже занятые реальной активностью, в миллисекундах.
+   *
+   * Нужны, чтобы два источника времени не считали одну и ту же минуту дважды.
+   * AFK сюда не входит: это не работа, а её отсутствие — его как раз и надо
+   * подрезать. Промежутки короче минуты считаются занятыми: щель между двумя
+   * окнами — это переключение, а не свободное время.
+   *
+   * `includeSynthetic: false` — для пересборки истории OpenChamber: её прошлые
+   * отрезки сейчас будут удалены, считать их занятыми незачем.
+   */
+  getBusyIntervals(
+    fromIso: string,
+    toIso: string,
+    options: { includeSynthetic?: boolean } = {}
+  ): Interval[] {
+    const includeSynthetic = options.includeSynthetic ?? true
+    const rows = this.db
+      .prepare(`
+        SELECT ts_start, ts_end FROM events
+        WHERE is_afk = 0 AND ts_start < ? AND ts_end > ?
+          AND (? = 1 OR COALESCE(source, 'window') <> 'openchamber')
+      `)
+      .all(toIso, fromIso, includeSynthetic ? 1 : 0) as {
+      ts_start: string
+      ts_end: string
+    }[]
+
+    return mergeIntervals(
+      rows.map((row) => ({
+        start: new Date(row.ts_start).getTime(),
+        end: new Date(row.ts_end).getTime()
+      })),
+      BUSY_GAP_MS
+    )
+  }
+
+  /**
+   * Переписывает события OpenChamber за диапазон.
+   *
+   * Активность OpenChamber берётся из истории сообщений, а не набирается «по
+   * ходу»: каждые несколько секунд диапазон пересобирается заново. Так отрезки
+   * всегда совпадают с последними сообщениями, а крах приложения ничего не
+   * теряет. Заодно подрезается AFK: отлучка не может накрывать работу.
+   */
+  replaceOpenChamberEvents(
+    fromIso: string,
+    toIso: string,
+    events: Omit<ActivityEvent, 'id'>[],
+    categorize?: (
+      appName: string,
+      windowTitle: string,
+      appBundleId?: string,
+      url?: string | null
+    ) => number | null
+  ): { removed: number; inserted: number } {
+    const run = this.db.transaction(() => {
+      const removed = this.db
+        .prepare("DELETE FROM events WHERE source = 'openchamber' AND ts_start < ? AND ts_end > ?")
+        .run(toIso, fromIso).changes
+
+      const pieces: Interval[] = events
+        .map((event) => ({
+          start: new Date(event.tsStart).getTime(),
+          end: new Date(event.tsEnd).getTime()
+        }))
+        .filter((piece) => piece.end > piece.start)
+
+      const afkRows = this.db
+        .prepare('SELECT * FROM events WHERE is_afk = 1 AND ts_start < ? AND ts_end > ?')
+        .all(toIso, fromIso) as RawEventRow[]
+
+      const deleteEvent = this.db.prepare('DELETE FROM events WHERE id = ?')
+      const insertAfk = this.db.prepare(`
+        INSERT INTO events (ts_start, ts_end, duration, app_name, app_bundle, window_title, url, category_id, task_key, is_afk, is_private)
+        VALUES (@tsStart, @tsEnd, @duration, @appName, @appBundleId, @windowTitle, @url, @categoryId, @taskKey, 1, @isPrivate)
+      `)
+
+      for (const afk of afkRows) {
+        const start = new Date(afk.ts_start).getTime()
+        const end = new Date(afk.ts_end).getTime()
+        const rest = subtractIntervals([{ start, end }], pieces)
+        // Не пересекается — оставляем строку как есть, без перезаписи
+        if (rest.length === 1 && rest[0].start === start && rest[0].end === end) continue
+
+        deleteEvent.run(afk.id)
+        for (const part of rest) {
+          const seconds = Math.round((part.end - part.start) / 1000)
+          if (seconds < 1) continue
+          insertAfk.run({
+            tsStart: new Date(part.start).toISOString(),
+            tsEnd: new Date(part.end).toISOString(),
+            duration: seconds,
+            appName: afk.app_name,
+            appBundleId: afk.app_bundle,
+            windowTitle: afk.window_title,
+            url: afk.url,
+            categoryId: afk.category_id,
+            taskKey: afk.task_key,
+            isPrivate: afk.is_private
+          })
+        }
+      }
+
+      let inserted = 0
+      for (const event of events) {
+        if (event.duration < 1) continue
+        // Источник проставляем здесь: эти строки потом пересобираются заново
+        this.insertEvent({ ...event, source: 'openchamber' }, categorize)
+        inserted++
+      }
+
+      return { removed, inserted }
+    })
+
+    return run()
   }
 }

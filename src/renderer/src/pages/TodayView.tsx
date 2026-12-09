@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, List } from 'lucide-react'
 import type {
   ActivityEvent,
@@ -49,6 +49,8 @@ export function TodayView({ onOpenSettings }: { onOpenSettings?: () => void }): 
   const [primaryCity, setPrimaryCity] = useState<City | null>(null)
   const [secondaryCity, setSecondaryCity] = useState<City | null>(null)
   const [planned, setPlanned] = useState<PlannedEvent[]>([])
+  /** К какому дню относится показанный план: при сбое его не подменяем чужим */
+  const plannedDateRef = useRef<string | null>(null)
   const { tags, setTag, deleteTag } = useAppTags()
 
   // Всё, что показывает день, обновляется вместе: раньше созвоны и покрытие
@@ -107,9 +109,21 @@ export function TodayView({ onOpenSettings }: { onOpenSettings?: () => void }): 
       window.api.calendar
         .getDay(selectedDate)
         .then((day) => {
-          if (!cancelled) setPlanned(day.available ? day.events : [])
+          if (cancelled) return
+          // Сбой чтения (таймаут AppleScript) не стирает уже показанный план:
+          // иначе лента пустеет на несколько минут без причины. А выключенный
+          // в настройках календарь — это не сбой, план убираем.
+          if (day.available) {
+            plannedDateRef.current = selectedDate
+            setPlanned(day.events)
+            return
+          }
+          if (day.reason === 'disabled' || plannedDateRef.current !== selectedDate) {
+            plannedDateRef.current = null
+            setPlanned([])
+          }
         })
-        .catch(() => setPlanned([]))
+        .catch(() => undefined)
     }
     loadCalendar()
     const interval = setInterval(loadCalendar, 5 * 60_000)
@@ -151,6 +165,7 @@ export function TodayView({ onOpenSettings }: { onOpenSettings?: () => void }): 
 
   const totalActive = summary.reduce((sum, item) => sum + item.totalTime, 0)
   const meetingTime = mergedMeetings.reduce((sum, m) => sum + meetingSeconds(m), 0)
+
 
   // Работа = тег приложения ИЛИ тег домена. Раньше учитывался только тег
   // приложения, поэтому вся работа в браузере (jira, figma.com, github) не
@@ -279,8 +294,11 @@ export function TodayView({ onOpenSettings }: { onOpenSettings?: () => void }): 
                     {tiers.slice(0, -1).map((tier) => (
                       <span
                         key={tier.tier}
-                        className="absolute top-0 h-full w-px bg-tt-bg"
-                        style={{ left: `${(tier.seconds / top) * 100}%` }}
+                        className="absolute top-0 h-full w-px"
+                        style={{
+                          left: `${(tier.seconds / top) * 100}%`,
+                          backgroundColor: 'rgba(192, 202, 245, 0.55)'
+                        }}
                         title={`${tier.label} — ${formatDuration(tier.seconds)}`}
                       />
                     ))}

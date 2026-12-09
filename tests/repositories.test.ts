@@ -125,7 +125,7 @@ describe('getUntagged', () => {
     const events = new EventRepository(db)
     const stats = new StatsRepository(db)
 
-    insertEvent(events, { appName: 'OpenChamber', duration: 120 })
+    insertEvent(events, { appName: 'Slack', duration: 120 })
     insertEvent(events, {
       appName: 'Brave Browser',
       url: 'https://youtube.com/watch',
@@ -133,7 +133,7 @@ describe('getUntagged', () => {
     })
 
     const rows = stats.getUntagged(dayOffset(0))
-    const app = rows.find((r) => r.targetType === 'app' && r.targetKey === 'OpenChamber')
+    const app = rows.find((r) => r.targetType === 'app' && r.targetKey === 'Slack')
     const domain = rows.find((r) => r.targetType === 'domain' && r.targetKey === 'youtube.com')
     expect(app?.seconds).toBe(120)
     expect(domain?.seconds).toBe(300)
@@ -163,9 +163,9 @@ describe('getUntagged', () => {
     const tags = new TagRepository(db)
 
     tags.setAppTag('domain', 'youtube.com', 'distracting')
-    tags.setAppTag('app', 'OpenChamber', 'neutral')
+    tags.setAppTag('app', 'Slack', 'neutral')
 
-    insertEvent(events, { appName: 'OpenChamber', duration: 120 })
+    insertEvent(events, { appName: 'Slack', duration: 120 })
     insertEvent(events, {
       appName: 'Brave Browser',
       url: 'https://youtube.com/watch',
@@ -174,7 +174,7 @@ describe('getUntagged', () => {
 
     const rows = stats.getUntagged(dayOffset(0))
     expect(rows.some((r) => r.targetKey === 'youtube.com')).toBe(false)
-    expect(rows.some((r) => r.targetKey === 'OpenChamber')).toBe(false)
+    expect(rows.some((r) => r.targetKey === 'Slack')).toBe(false)
     db.close()
   })
 })
@@ -190,6 +190,23 @@ describe('созвоны', () => {
     const rows = meetings.getMeetingsByRange(dayOffset(-1), dayOffset(0))
     expect(rows.length).toBe(1)
     expect(rows[0].url).toContain('klm-nopq-rst')
+    db.close()
+  })
+
+  it('закрывает созвоны, оставшиеся открытыми после падения', () => {
+    const db = createTestDb()
+    const meetings = new MeetingRepository(db)
+
+    const openId = meetings.startMeeting(at(0, 10), 'https://meet.google.com/abc-defg-hij', 'Google Meet')
+    const closedId = meetings.startMeeting(at(0, 11), null, 'Slack huddle')
+    meetings.closeMeeting(closedId, at(0, 12))
+
+    expect(meetings.closeStaleMeetings()).toBe(1)
+
+    const rows = meetings.getMeetingsByDay(dayOffset(0))
+    const open = rows.find((m) => m.id === openId)
+    // Без ts_end лента считала бы созвон идущим прямо сейчас
+    expect(open?.tsEnd).toBe(open?.tsStart)
     db.close()
   })
 
