@@ -34,14 +34,45 @@ export function meetTitleFromTab(title: string): string | null {
   return value ? value : null
 }
 
-/** Участник хаддла: «Huddle: @Dmitriy Akhromeyko - Company - Slack 🎤» */
+/**
+ * Служебные разделы Slack: их окна тоже называются «что-то - компания - Slack»,
+ * но это не созвон.
+ */
+const SLACK_SECTION =
+  /^(threads|activity|huddles|drafts|later|saved|files|apps|dms|all dms|all unreads|direct messages|new message|people|people & user groups|home|browse slack|canvases|agents & tools|slack connect)$/i
+
+/**
+ * Участник хаддла из заголовка окна Slack.
+ *
+ * Прежний Slack звал окно созвона «Huddle: @Dmitriy Akhromeyko - Company - Slack 🎤».
+ * Текущий зовёт его именем собеседника или канала и без счётчика непрочитанных:
+ * «Anastasiia Shulgina - AdGuard Software Ltd - Slack». Обычное окно переписки
+ * отличается окончанием «(DM)»/«(Channel)» и числом новых сообщений, а окна разделов
+ * (Threads, Activity, Huddles) отсекает список выше. «Huddle Preview» — превью,
+ * а не созвон.
+ */
 export function huddleParticipant(title: string): string | null {
-  const match = title.match(/^huddle:\s*(.+)$/i)
+  // Эмодзи Slack дописывает к служебному имени («… - Slack 🎤»)
+  const cleaned = title.trim().replace(/\s*[🎤🔊🏠]\s*$/u, '')
+  if (/huddle preview/i.test(cleaned)) return null
+
+  const legacy = cleaned.match(/^huddle:\s*(.+)$/i)
+  if (legacy) {
+    // Окончание вида «- AdGuard Software Ltd - Slack 🎤» отрезаем по первому « - »
+    const first = legacy[1].split(/\s+-\s+/)[0].replace(/^@/, '').trim()
+    return first || null
+  }
+
+  // «<имя или канал> - <рабочая область> - Slack»: разделителей минимум два
+  const match = cleaned.match(/^(.+?)\s+-\s+.+\s+-\s+slack$/i)
   if (!match) return null
-  // Хвост вида «- AdGuard Software Ltd - Slack 🎤» отрезаем по первому « - »
-  const first = match[1].split(/\s+-\s+/)[0]
-  const cleaned = first.replace(/^@/, '').trim()
-  return cleaned || null
+
+  const lead = match[1].trim()
+  if (!lead) return null
+  if (SLACK_SECTION.test(lead)) return null
+  if (/\((?:dm|channel)\)$/i.test(lead)) return null
+  if (/\b\d+\s+new items?\b/i.test(cleaned)) return null
+  return lead
 }
 
 /**
@@ -57,11 +88,10 @@ function meetCode(url: string | null): string | null {
   return match[1]
 }
 
-/** Slack: «Huddle: @someone - company - Slack 🎤». «Huddle Preview» — не созвон */
+/** Slack: окно созвона. «Huddle Preview» — не созвон */
 function isSlackHuddle(appName: string, title: string): boolean {
   if (!/^slack$/i.test(appName)) return false
-  if (/huddle preview/i.test(title)) return false
-  return /^huddle:/i.test(title.trim())
+  return huddleParticipant(title) !== null
 }
 
 /** Zoom: приложение zoom.us и окно встречи */
