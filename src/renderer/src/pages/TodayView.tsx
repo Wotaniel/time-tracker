@@ -37,9 +37,10 @@ export function TodayView({ onOpenSettings }: { onOpenSettings?: () => void }): 
   const [selectedDate, setSelectedDate] = useState(() => formatLocalDate(new Date()))
   const [summary, setSummary] = useState<DetailedDaySummary[]>([])
   const [events, setEvents] = useState<ActivityEvent[]>([])
-  const [coverage, setCoverage] = useState<DayCoverage | null>(null)
   const [meetings, setMeetings] = useState<Meeting[]>([])
+  const [coverage, setCoverage] = useState<DayCoverage | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
+  const [showSummary, setShowSummary] = useState(false)
   const [showEvents, setShowEvents] = useState(false)
   const [showTasks, setShowTasks] = useState(false)
   const [tasks, setTasks] = useState<TaskStat[]>([])
@@ -163,7 +164,6 @@ export function TodayView({ onOpenSettings }: { onOpenSettings?: () => void }): 
     ? sunTimes(selectedDate, secondaryCity.lat, secondaryCity.lon)
     : null
 
-  const totalActive = summary.reduce((sum, item) => sum + item.totalTime, 0)
   const meetingTime = mergedMeetings.reduce((sum, m) => sum + meetingSeconds(m), 0)
 
 
@@ -185,6 +185,28 @@ export function TodayView({ onOpenSettings }: { onOpenSettings?: () => void }): 
   }
 
   const workTime = [...workByApp.values()].reduce((sum, seconds) => sum + seconds, 0)
+
+  // Время по тегу — одним правилом для всех: тег приложения перекрывает
+  // домены, иначе одна минута попадёт в две цифры сразу
+  const taggedTime = (target: TagType): number => {
+    let total = 0
+    for (const item of summary) {
+      const appTag = tags.get(`app:${item.appName}`)
+      if (appTag) {
+        if (appTag === target) total += item.totalTime
+        continue
+      }
+      for (const win of item.windows) {
+        const domain = extractDomain(win.url)
+        if (domain && tags.get(`domain:${domain}`) === target) total += win.totalTime
+      }
+    }
+    return total
+  }
+
+  const distractingTime = taggedTime('distracting')
+  const neutralTime = taggedTime('neutral')
+  const totalActive = summary.reduce((sum, item) => sum + item.totalTime, 0)
 
   const visible = filter === 'work' ? summary.filter((item) => workByApp.has(item.appName)) : summary
   const secondsFor = (item: DetailedDaySummary): number =>
@@ -214,43 +236,45 @@ export function TodayView({ onOpenSettings }: { onOpenSettings?: () => void }): 
 
   return (
     <div className="space-y-5">
-      {/* ─── Слой 1: дата и герой-показатель ─────────────────── */}
-      <section className="rounded-lg border border-tt-border bg-tt-surface p-5">
-        <div className="flex items-center justify-between">
+      {/* ─── Слой 1: дата и показатели дня ──────────────────── */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-lg font-medium">Активность</h1>
+        <div className="flex items-center gap-2 text-sm text-tt-muted">
           <button
             onClick={() => shiftDate(-1)}
-            className="no-drag rounded-md p-1 text-tt-muted hover:bg-tt-bg hover:text-tt-text"
+            className="no-drag rounded-md p-1 hover:bg-tt-surface hover:text-tt-text"
             title="Предыдущий день"
           >
             <ChevronLeft size={18} />
           </button>
-          <div className="flex items-baseline gap-3">
-            <span className="text-sm text-tt-muted">{selectedDate}</span>
-            {selectedDate === today && (
-              <span className="rounded bg-tt-accent/25 px-2 py-0.5 text-[10px] font-medium text-tt-accent">
-                сегодня
-              </span>
-            )}
-          </div>
+          <span className="tabular-nums">{selectedDate}</span>
+          {selectedDate === today && (
+            <span className="rounded bg-tt-accent/25 px-2 py-0.5 text-[10px] font-medium text-tt-accent">
+              сегодня
+            </span>
+          )}
           <button
             onClick={() => shiftDate(1)}
             disabled={selectedDate === today}
-            className="no-drag rounded-md p-1 text-tt-muted hover:bg-tt-bg hover:text-tt-text disabled:opacity-30"
+            className="no-drag rounded-md p-1 hover:bg-tt-surface hover:text-tt-text disabled:opacity-30"
             title="Следующий день"
           >
             <ChevronRight size={18} />
           </button>
         </div>
+      </div>
 
-        <div className="mt-3 flex flex-wrap items-end gap-x-8 gap-y-2">
-          <div>
-            <div className="pb-1 text-xs leading-tight text-tt-muted">Активность</div>
-            <div className="text-5xl font-semibold leading-none text-tt-text">
-              {formatDuration(totalActive)}
-            </div>
-          </div>
+      <section
+        className="relative rounded-lg border border-tt-border bg-tt-surface p-5"
+        onMouseEnter={() => setShowSummary(true)}
+        onMouseLeave={() => setShowSummary(false)}
+      >
+        <div className="flex flex-wrap items-end gap-x-10 gap-y-4">
+          <DayMetric label="Работа" seconds={workTime} color={METRIC.work} />
+          <DayMetric label="Созвоны" seconds={meetingTime} color={METRIC.meeting} />
+          <DayMetric label="Отвлечение" seconds={distractingTime} color={METRIC.distracting} />
 
-          {/* Дневная цель: три уровня */}
+          {/* Дневная цель: подписи уровней над полосой, отметки — на ней */}
           {goalSeconds > 0 &&
             (() => {
               const tiers = dailyGoalTiers(goalSeconds)
@@ -265,24 +289,25 @@ export function TodayView({ onOpenSettings }: { onOpenSettings?: () => void }): 
                     : METRIC.work
 
               return (
-                <div className="w-full max-w-md pb-1">
-                  <div className="mb-1 flex items-baseline justify-between text-[11px] text-tt-muted">
-                    <span>
-                      работа{' '}
-                      <span style={{ color: METRIC.work }}>{formatDuration(workTime)}</span>
-                      {' · '}
-                      {reached ? (
-                        <span style={{ color: tierColor }}>{reached.label}</span>
-                      ) : next ? (
-                        <span>до «{next.label}» {formatDuration(next.seconds - workTime)}</span>
-                      ) : null}
+                <div className="min-w-[260px] flex-1 pb-1">
+                  <div className="relative mb-1 h-4 text-[10px] text-tt-muted">
+                    <span className="absolute left-0 top-0">
+                      {next
+                        ? `До «${next.label}» ${formatDuration(next.seconds - workTime)}`
+                        : 'все уровни взяты'}
                     </span>
-                    <span>
-                      {next ? `следующий: ${next.label}` : 'все уровни взяты'}
-                    </span>
+                    {tiers.slice(0, -1).map((tier) => (
+                      <span
+                        key={tier.tier}
+                        className="absolute top-0 -translate-x-1/2"
+                        style={{ left: `${(tier.seconds / top) * 100}%` }}
+                        title={`${tier.label} — ${formatDuration(tier.seconds)}`}
+                      >
+                        {tier.label}
+                      </span>
+                    ))}
                   </div>
 
-                  {/* Полоса с отметками уровней */}
                   <div className="relative h-1.5 w-full overflow-hidden rounded bg-tt-bg">
                     <div
                       className="h-full rounded"
@@ -299,45 +324,35 @@ export function TodayView({ onOpenSettings }: { onOpenSettings?: () => void }): 
                           left: `${(tier.seconds / top) * 100}%`,
                           backgroundColor: 'rgba(192, 202, 245, 0.55)'
                         }}
-                        title={`${tier.label} — ${formatDuration(tier.seconds)}`}
                       />
                     ))}
                   </div>
                 </div>
               )
             })()}
+        </div>
 
-          {/* Слой 3: куда ушло остальное */}
-          <div className="flex flex-wrap gap-x-6 gap-y-1 pb-1 text-xs text-tt-muted">
-            <span>
-              работа{' '}
-              <span style={{ color: METRIC.work }}>{formatDuration(workTime)}</span>
-            </span>
-            <span>
-              созвоны{' '}
-              <span
-                style={{ color: METRIC.meeting }}
-                title="Входят в активность, не прибавляются к ней"
-              >
-                {formatDuration(meetingTime)}
-              </span>
-            </span>
+        {/* Полная разбивка дня по наведению на карточку */}
+        {showSummary && (
+          <div className="pointer-events-none absolute left-5 top-full z-50 mt-2 w-64 rounded-lg border border-tt-border bg-tt-bg p-3 shadow-2xl">
+            <div className="mb-1 text-xs font-medium text-tt-text">За день</div>
+            <SummaryRow label="Активность" seconds={totalActive} />
+            <SummaryRow label="Работа" seconds={workTime} color={METRIC.work} />
+            <SummaryRow label="Нейтрально" seconds={neutralTime} color={METRIC.neutral} />
+            <SummaryRow label="Отвлечение" seconds={distractingTime} color={METRIC.distracting} />
+            <SummaryRow label="Созвоны" seconds={meetingTime} color={METRIC.meeting} />
             {coverage && (
               <>
-                <span>
-                  AFK{' '}
-                  <span style={{ color: METRIC.afk }}>{formatDuration(coverage.afk)}</span>
-                </span>
-                <span>
-                  не записано{' '}
-                  <span style={{ color: METRIC.uncovered }}>
-                    {formatDuration(coverage.uncovered)}
-                  </span>
-                </span>
+                <SummaryRow label="AFK" seconds={coverage.afk} color={METRIC.afk} />
+                <SummaryRow
+                  label="Не записано"
+                  seconds={coverage.uncovered}
+                  color={METRIC.uncovered}
+                />
               </>
             )}
           </div>
-        </div>
+        )}
       </section>
 
       {/* ─── Слой 2: лента дня ──────────────────────────────── */}
@@ -532,6 +547,49 @@ export function TodayView({ onOpenSettings }: { onOpenSettings?: () => void }): 
           </div>
         )}
       </section>
+    </div>
+  )
+}
+
+// ─── Строка разбивки дня ───────────────────────────────────────
+
+function SummaryRow({
+  label,
+  seconds,
+  color
+}: {
+  label: string
+  seconds: number
+  color?: string
+}): JSX.Element {
+  return (
+    <div className="flex items-baseline justify-between gap-3 py-0.5 text-[11px]">
+      <span className="flex items-center gap-1.5 text-tt-muted">
+        {color && <span className="h-2 w-2 rounded-sm" style={{ backgroundColor: color }} />}
+        {label}
+      </span>
+      <span className="tabular-nums text-tt-text">{formatDuration(seconds)}</span>
+    </div>
+  )
+}
+
+// ─── Показатель дня ────────────────────────────────────────────
+
+function DayMetric({
+  label,
+  seconds,
+  color
+}: {
+  label: string
+  seconds: number
+  color: string
+}): JSX.Element {
+  return (
+    <div>
+      <div className="pb-1 text-xs leading-tight text-tt-muted">{label}</div>
+      <div className="text-4xl font-semibold leading-none" style={{ color }}>
+        {formatDuration(seconds)}
+      </div>
     </div>
   )
 }
