@@ -33,6 +33,19 @@ describe('Slack huddle', () => {
     expect(detected?.source).toBe('Slack huddle')
   })
 
+  it('ловит хаддл в нынешнем Slack: окно зовётся именем собеседника', () => {
+    // Реальные заголовки из базы 10.12.2026, 11:31–12:47 МСК
+    const detected = win('Slack', 'Anastasiia Shulgina - AdGuard Software Ltd - Slack')
+    expect(detected?.source).toBe('Slack huddle')
+    expect(detected?.title).toBe('Anastasiia Shulgina')
+  })
+
+  it('ловит хаддл канала', () => {
+    // Реальный заголовок из базы 25.11.2026
+    expect(win('Slack', 'proj-agdns-2-26 - AdGuard Software Ltd - Slack')?.source).toBe('Slack huddle')
+    expect(win('Slack', 'design_tasks - AdGuard Software Ltd - Slack')?.source).toBe('Slack huddle')
+  })
+
   it('не путает с превью хаддла', () => {
     expect(win('Slack', 'Slack - Huddle Preview')).toBeNull()
   })
@@ -42,8 +55,31 @@ describe('Slack huddle', () => {
     expect(win('Slack', 'Threads - AdGuard Software Ltd - 40 new items - Slack [Main]')).toBeNull()
   })
 
+  it('окно переписки без счётчика непрочитанных — не созвон', () => {
+    // Реальные заголовки из базы
+    expect(win('Slack', 'Anastasia Korolyova (DM) - AdGuard Software Ltd - Slack')).toBeNull()
+    expect(win('Slack', 'Anastasiia Shulgina (DM) - AdGuard Software Ltd - 43 new items - Slack')).toBeNull()
+    expect(win('Slack', 'Threads - AdGuard Software Ltd - Slack')).toBeNull()
+    expect(win('Slack', 'Huddles - AdGuard Software Ltd - 42 new items - Slack')).toBeNull()
+  })
+
+  it('разделы Slack во второй рабочей области — не созвон', () => {
+    // Реальные заголовки из базы: та же форма «что-то - область - Slack»
+    expect(win('Slack', 'Apps - AdGuard Slack Bots Sandbox - Slack')).toBeNull()
+    expect(win('Slack', 'DMs - AdGuard Slack Bots Sandbox - Slack')).toBeNull()
+    expect(win('Slack', 'New message - AdGuard Slack Bots Sandbox - Slack')).toBeNull()
+    expect(win('Slack', 'Agents & tools - AdGuard Slack Bots Sandbox - Slack')).toBeNull()
+  })
+
+  it('безымянное окно Slack — не созвон', () => {
+    expect(win('Slack', 'Slack')).toBeNull()
+    expect(win('Slack', '')).toBeNull()
+    expect(win('Slack', '- AdGuard Software Ltd - Slack')).toBeNull()
+  })
+
   it('заголовок другого приложения с словом Huddle не считается', () => {
     expect(win('Figma', 'Huddle: design review')).toBeNull()
+    expect(win('Figma', 'Anastasiia Shulgina - AdGuard Software Ltd - Slack')).toBeNull()
   })
 })
 
@@ -126,12 +162,15 @@ describe('название встречи', () => {
     expect(detected?.title).toBe('Design call')
   })
 
-  it('Slack: участник хаддла без служебного хвоста', () => {
-    // Реальный заголовок из базы
+  it('Slack: участник хаддла без служебной приписки', () => {
+    // Реальные заголовки из базы
     expect(huddleParticipant('Huddle: @Dmitriy Akhromeyko - AdGuard Software Ltd - Slack 🎤')).toBe(
       'Dmitriy Akhromeyko'
     )
     expect(huddleParticipant('Huddle: @Maria Ivanova')).toBe('Maria Ivanova')
+    expect(huddleParticipant('Anastasiia Shulgina - AdGuard Software Ltd - Slack')).toBe(
+      'Anastasiia Shulgina'
+    )
     expect(huddleParticipant('Slack - Huddle Preview')).toBeNull()
   })
 
